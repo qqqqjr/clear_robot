@@ -1,0 +1,24 @@
+# ===== Goal：请求 =====
+# 要跟踪的覆盖路径（弓形清扫轨迹）
+# 路径来源：网页/前端 调 /compute_cover_path service 得到路径后，作为本 action 的 goal 传入。
+nav_msgs/Path path
+# 起点是否用 Nav2 导航过去：
+#   true  = 先 Nav2 导航到路径起点，再原地对齐并跟踪（推荐，安全）
+#   false = 不导航，直接在当前位置开始跟踪（起点须已接近路径起点）
+bool navigate_to_start
+
+---
+# ===== Result：结果 =====
+bool success
+string message                 # 成功或失败原因
+float32 elapsed_seconds        # 总耗时（秒）
+
+---
+# ===== Feedback：进度反馈（网页实时展示）=====
+int32 state                    # 与 path_tracker 内部状态机一致
+string phase_name              # IDLE/NAVIGATING/ORIENTING/TRACKING/DONE
+float32 progress_percent       # 0.0 ~ 100.0
+float32 remaining_distance     # 剩余弧长（米）
+bool obstacle_blocked          # 是否正被障碍物阻塞（暂停等待中）
+float32 current_x
+float32 current_y

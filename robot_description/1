@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""
+合并 odom_node + motor_controller_node。
+串口 /dev/ttyS4 统一管理，同时处理编码器读取 + 电机指令下发。
+
+URDF 底盘参数：
+  - 轮子半径: 0.085 m → 周长 = pi * 0.17
+  - 轮距: 0.5 m (左轮 y=0.25, 右轮 y=-0.25)
+"""
+import time
+import math
+import rclpy
+from rclpy.node import Node
+from nav_msgs.msg import Odometry
+from geometry_msgs.msg import Twist, TransformStamped
+from std_msgs.msg import String
+from tf2_ros import TransformBroadcaster
+from scipy.spatial.transform import Rotation
+import serial
+from serial.serialutil import SerialException
+
+
+# ==================== 工具函数 ====================
+
+def crc8(data: bytes) -> int:
+    return sum(data) & 0xFF
+
+
+def d_encoder(current: int, previous: int) -> int:
+    """16 位编码器差值，处理溢回绕"""
+    diff = current - previous
+    if diff > 32767:
+        diff -= 65536
+    elif diff < -32767:
+        diff += 65536
+    return diff
+
+
+def quaternion_from_euler(roll: float, pitch: float, yaw: float):
+    r = Rotation.from_euler('xyz', [roll, pitch, yaw])
+    x, y, z, w = r.as_quat()
+    return x, y, z, w
+
+
+# ==================== 合并节点 ====================
+
+class MotorControllerNode(Node):
+    def __init__(self):
+        super().__init__('motor_controller_node')
+
+        # ---- URDF 底盘参数 ----
+        self.wheel_radius = 0.085
+        self.wheel_perimeter = math.pi * self.wheel_radius * 2   # 约 0.534 m
+        self.wheel_track = 0.5   # 左 y=0.25, 右 y=-0.25 → 0.5 m
+
+        self.encoder_ticks_per_rev = 4096                         # 一圈 4096 个脉冲
+        self.tick_to_meter = self.wheel_perimeter / self.encoder_ticks_per_rev
+
+        # 旋转中心前向偏移 (base_footprint 位于底盘正下方投影)
+        self.rot_center_offset_x = 0.175
+
+        # ---- 加速度限幅 ----
+        self.acceleration_limit = 0.2   # m/s²
+
+        # ---- 打开串口 ----
+        try:
+            self.ser = serial.Serial(
+                port='/dev/ttyS4',
+                baudrate=115200,
+                bytesize=8,
+                timeout=0.05
+            )
+            self.get_logger().info('Serial /dev/ttyS4 opened (115200,8N1)')
+        except SerialException as e:
+            self.get_logger().error(f'Failed to open serial: {e}')
+            raise
+
+        # ---- 电机控制状态 ----
+        self.old_vel_time = time.time()
+        self.old_vel_x = 0.0
+        self.is_brake = False
+
+        # ---- 里程计状态 ----
+        self.x = 0.0
+        self.y = 0.0
+        self.th = 0.0
+        self.enc_left_prev = None
+        self.enc_right_prev = None
+        self.odom_prev_time = None
+
+        # ---- 发布 & 广播 ----
+        self.odom_pub = self.create_publisher(Odometry, '/odom', 20)
+        self.tf_broadcaster = TransformBroadcaster(self)
+
+        # ---- 订阅 ----
+        self.cmd_vel_sub = self.create_subscription(
+            Twist, '/cmd_vel', self.cmd_vel_callback, 10)
+        self.brake_sub = self.create_subscription(
+            String, '/isbrake', self.brake_callback, 10)
+
+        # ---- 定时器：10 Hz 读取编码器 ----
+        self.odom_timer = self.create_timer(0.1, self.odom_timer_callback)
+
+    # ==================== 编码器读取 ====================
+
+    def _read_encoder_frame(self):
+        """从串口读取一帧编码器数据，帧格式: AA + 34B data + CRC + CC"""
+        while rclpy.ok():
+            byte = self.ser.read(1)
+            if not byte:
+                break   # 无数据，不阻塞
+            if byte[0] != 0xAA:
+                continue
+            rest = self.ser.read(35)
+            if len(rest) != 35:
+                break
+            frame = byte + rest
+            if frame[35] == 0xCC and crc8(frame[0:34]) == frame[34]:
+                return frame
+            else:
+                self.get_logger().debug('Invalid encoder frame')
+        return None
+
+    # ==================== 里程计定时回调 ====================
+
+    def odom_timer_callback(self):
+        data = self._read_encoder_frame()
+        if data is None:
+            return
+
+        now = self.get_clock().now()
+
+        # 编码器值为 int16 (big-endian)
+        enc_left = int.from_bytes(data[5:7], 'big', signed=True)
+        enc_right = int.from_bytes(data[7:9], 'big', signed=True)
+
+        # 首次初始化
+        if self.enc_left_prev is None:
+            self.enc_left_prev = enc_left
+            self.enc_right_prev = enc_right
+            self.odom_prev_time = now
+            self.get_logger().info('Encoder initialized')
+            return
+
+        # 差值（处理溢回绕）
+        d_left = d_encoder(enc_left, self.enc_left_prev)
+        d_right = d_encoder(enc_right, self.enc_right_prev)
+
+        # ticks → 轮子位移 (m)
+        dist_left = d_left * self.tick_to_meter
+        dist_right = d_right * self.tick_to_meter
+
+        # 差速模型
+        dist_avg = (dist_right + dist_left) / 2.0
+        d_th = (dist_left - dist_right) / self.wheel_track
+
+        d_x = dist_avg * math.cos(self.th + d_th / 2.0)
+        d_y = dist_avg * math.sin(self.th + d_th / 2.0)
+
+        # 时间差
+        dt = (now - self.odom_prev_time).nanoseconds / 1e9
+        if dt <= 0:
+            self.get_logger().warn('dt <= 0, skip odom update')
+            return
+
+        # ---- 旋转中心偏移补偿 ----
+        rot_cx = self.x + self.rot_center_offset_x * math.cos(self.th)
+        rot_cy = self.y + self.rot_center_offset_x * math.sin(self.th)
+        rot_cx_new = rot_cx + d_x
+        rot_cy_new = rot_cy + d_y
+        th_new = self.th + d_th
+
+        self.x = rot_cx_new - self.rot_center_offset_x * math.cos(th_new)
+        self.y = rot_cy_new - self.rot_center_offset_x * math.sin(th_new)
+        self.th = th_new
+
+        v = dist_avg / dt
+        vth = d_th / dt
+
+        # ---- 保存状态 ----
+        self.enc_left_prev = enc_left
+        self.enc_right_prev = enc_right
+        self.odom_prev_time = now
+
+        qx, qy, qz, qw = quaternion_from_euler(0.0, 0.0, self.th)
+
+        # ---- 发布 /odom ----
+        odom = Odometry()
+        odom.header.stamp = now.to_msg()
+        odom.header.frame_id = 'odom'
+        odom.child_frame_id = 'base_footprint'
+        odom.pose.pose.position.x = self.x
+        odom.pose.pose.position.y = self.y
+        odom.pose.pose.position.z = 0.0
+        odom.pose.pose.orientation.x = qx
+        odom.pose.pose.orientation.y = qy
+        odom.pose.pose.orientation.z = qz
+        odom.pose.pose.orientation.w = qw
+        odom.twist.twist.linear.x = v
+        odom.twist.twist.linear.y = 0.0
+        odom.twist.twist.angular.z = vth
+        self.odom_pub.publish(odom)
+
+        # ---- 广播 TF: odom → base_footprint ----
+        t = TransformStamped()
+        t.header.stamp = now.to_msg()
+        t.header.frame_id = 'odom'
+        t.child_frame_id = 'base_footprint'
+        t.transform.translation.x = self.x
+        t.transform.translation.y = self.y
+        t.transform.translation.z = 0.0
+        t.transform.rotation.x = qx
+        t.transform.rotation.y = qy
+        t.transform.rotation.z = qz
+        t.transform.rotation.w = qw
+        self.tf_broadcaster.sendTransform(t)
+
+    # ==================== 电机控制 ====================
+
+    def cmd_vel_callback(self, msg: Twist):
+        braked = b'\x11' if self.is_brake else b'\x02'
+
+        vel_x = msg.linear.x * 1000.0    # m/s → mm/s
+        ang_z = msg.angular.z
+
+        # 加速度限幅
+        now = time.time()
+        dt = now - self.old_vel_time
+        if dt > 0:
+            max_dv = self.acceleration_limit * dt * 1000.0
+            dv = vel_x - self.old_vel_x
+            if abs(dv) > max_dv:
+                vel_x = self.old_vel_x + max_dv if dv > 0 else self.old_vel_x - max_dv
+
+        self.old_vel_time = now
+        self.old_vel_x = vel_x
+
+        # 差速分解
+        half_track_mm = self.wheel_track * 1000.0 / 2.0
+        left = int(vel_x - ang_z * half_track_mm)
+        right = int(vel_x + ang_z * half_track_mm)
+
+        # 封包: AA 55 01 03 0B + left(int16) + right(int16) + braked + 00 + CRC + CC
+        left_h = (left >> 8).to_bytes(1, 'big', signed=True)
+        left_l = (left & 0xFF).to_bytes(1, 'big')
+        right_h = (right >> 8).to_bytes(1, 'big', signed=True)
+        right_l = (right & 0xFF).to_bytes(1, 'big')
+
+        payload = b'\xAA\x55\x01\x03\x0B' + left_h + left_l + right_h + right_l + braked + b'\x00'
+        frame = payload + crc8(payload).to_bytes(1, 'big') + b'\xCC'
+
+        self.ser.write(frame)
+        self.get_logger().info(
+            f'CMD left={left} right={right} v={vel_x:.0f} ω={ang_z:.3f}')
+
+    # ==================== 制动控制 ====================
+
+    def brake_callback(self, msg: String):
+        self.is_brake = (msg.data == 'ok')
+        self.get_logger().info(f'Brake {"ON" if self.is_brake else "OFF"}')
+
+
+# ==================== 入口 ====================
+
+def main(args=None):
+    rclpy.init(args=args)
+    node = MotorControllerNode()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if hasattr(node, 'ser') and node.ser.is_open:
+            node.ser.close()
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == '__main__':
+    main()

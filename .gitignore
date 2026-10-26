@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.pytest_cache/
+
+# Syncthing
+.stfolder/
+.stignore
+
+# ROS 2 / colcon 构建产物
+build/
+install/
+log/
+
+# 生成的地图与运行数据
+robot_mapping/map/
+*.posegraph
+*.data
+
+# 压缩包与临时文件
+*.7z
+*.zip
+*.tar
+*.tar.gz
+*.bak
+*.orig
+*~
+*.swp
+.DS_Store
+
+# 编辑器
+.vscode/
+.idea/
+*.code-workspace
+
+# rviz / 工具缓存
+*.rviz2
+.cache/
+# pixi environments
+.pixi/*
+!.pixi/config.toml
+# 提交可复现的仿真依赖；仅忽略 Pixi 生成的本地环境目录。
+!pixi.toml
+!pixi.lock
+!robot_mapping/map/3045*
+ydlidar_ros2_driver
+AGENTS.md

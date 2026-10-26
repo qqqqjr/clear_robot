@@ -1,0 +1,7 @@
+/reflector_detector:
+  ros__parameters:
+    pointcloud_topic: "/tanwaylidar_pointcloud"
+    intensity_threshold: 200.0    # 反光板强度阈值，根据实际雷达标定
+    cluster_tolerance: 0.15       # 聚类容差 (m)
+    min_cluster_points: 3         # 最小点数
+    max_reflectors: 20            # 最多检测反光板数

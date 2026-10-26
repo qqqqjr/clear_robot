@@ -1,0 +1,412 @@
+bt_navigator:
+  ros__parameters:
+    use_sim_time: False
+    global_frame: map
+    robot_base_frame: base_footprint
+    odom_topic: /odom
+    bt_loop_duration: 10
+    default_server_timeout: 20
+    wait_for_service_timeout: 1000
+
+    default_nav_to_pose_bt_xml: /home/ztl/Share/clean_robot/tree/navigate.xml
+
+    plugin_lib_names:
+      - nav2_compute_path_to_pose_action_bt_node
+      - nav2_compute_path_through_poses_action_bt_node
+      - nav2_smooth_path_action_bt_node
+      - nav2_follow_path_action_bt_node
+      - nav2_spin_action_bt_node
+      - nav2_wait_action_bt_node
+      - nav2_assisted_teleop_action_bt_node
+      - nav2_back_up_action_bt_node
+      - nav2_drive_on_heading_bt_node
+      - nav2_clear_costmap_service_bt_node
+      - nav2_is_stuck_condition_bt_node
+      - nav2_goal_reached_condition_bt_node
+      - nav2_goal_updated_condition_bt_node
+      - nav2_globally_updated_goal_condition_bt_node
+      - nav2_is_path_valid_condition_bt_node
+      - nav2_initial_pose_received_condition_bt_node
+      - nav2_reinitialize_global_localization_service_bt_node
+      - nav2_rate_controller_bt_node
+      - nav2_distance_controller_bt_node
+      - nav2_speed_controller_bt_node
+      - nav2_truncate_path_action_bt_node
+      - nav2_truncate_path_local_action_bt_node
+      - nav2_goal_updater_node_bt_node
+      - nav2_recovery_node_bt_node
+      - nav2_pipeline_sequence_bt_node
+      - nav2_round_robin_node_bt_node
+      - nav2_transform_available_condition_bt_node
+      - nav2_time_expired_condition_bt_node
+      - nav2_path_expiring_timer_condition
+      - nav2_distance_traveled_condition_bt_node
+      - nav2_single_trigger_bt_node
+      - nav2_goal_updated_controller_bt_node
+      - nav2_is_battery_low_condition_bt_node
+      - nav2_navigate_through_poses_action_bt_node
+      - nav2_navigate_to_pose_action_bt_node
+      - nav2_remove_passed_goals_action_bt_node
+      - nav2_planner_selector_bt_node
+      - nav2_controller_selector_bt_node
+      - nav2_goal_checker_selector_bt_node
+      - nav2_controller_cancel_bt_node
+      - nav2_path_longer_on_approach_bt_node
+      - nav2_wait_cancel_bt_node
+      - nav2_spin_cancel_bt_node
+      - nav2_back_up_cancel_bt_node
+      - nav2_assisted_teleop_cancel_bt_node
+      - nav2_drive_on_heading_cancel_bt_node
+      - nav2_is_battery_charging_condition_bt_node
+      - nav2_align_yaw_bt_plugin
+
+controller_server:
+  ros__parameters:
+    use_sim_time: False
+    controller_frequency: 10.0
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.001  # 差速机器人无y速度
+    min_theta_velocity_threshold: 0.001
+    progress_checker_plugin: "progress_checker"
+    goal_checker_plugins: ["goal_checker"]
+    controller_plugins: ["FollowPath"]
+
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.5
+      movement_time_allowance: 20.0
+
+    goal_checker:
+      plugin: "nav2_controller::SimpleGoalChecker"
+      xy_goal_tolerance: 0.3
+      # 角度判定放宽：FollowPath 只要位置到位即成功，角度交给行为树 AlignYawService
+      yaw_goal_tolerance: 3.14
+      stateful: False
+
+    FollowPath:
+      plugin: "nav2_mppi_controller::MPPIController"
+
+      # ============ 预测时域 ============
+      # 预测总时长 = time_steps × model_dt。越长越能看到"冲过目标"后果，利于到点减速，但更耗CPU
+      time_steps: 56          # 预测步数（56×0.05=2.8秒）。太小会"看不到"前方路径导致不走/原地转
+      model_dt: 0.1          # 每步时间（s），与 controller_frequency(20Hz) 匹配
+
+      # 每次迭代采样轨迹数。越多越准但越耗CPU，RK3588 建议 500~800
+      batch_size: 800
+
+      # ============ 采样范围（决定"能怎么动"） ============
+      vx_std: 0.30            # 前进速度采样噪声
+      vy_std: 0.0            # 侧移采样噪声（差速机器人必须为0）
+      wz_std: 0.30            # 角速度采样噪声
+      vx_max: 0.25            # 前进最大速度（m/s）
+      vx_min: 0.0            # 前进最小速度。0.0=禁后退；设负数才允许倒车
+      vy_max: 0.0            # 侧移最大速度（差速必须为0）
+      wz_max: 0.4            # 最大角速度（rad/s）
+      ax_max: 3.0            # 最大前进加速度
+      ax_min: -3.0           # 最大前进减速度
+      ay_min: -3.0           # 侧移减速度（差速无用，保留）
+      ay_max: 3.0            # 侧移加速度（差速无用，保留）
+      az_max: 3.5            # 最大角加速度
+
+      iteration_count: 1     # 每次控制周期优化迭代次数
+      # prune_distance: 2.5    # 裁剪距离（m）：只看前方多远的路径
+      transform_tolerance: 0.1  # TF 变换容差（秒）
+
+      # ============ 轨迹选择策略 ============
+      temperature: 0.5       # 轨迹选择激进程度。越大越激进（可能冲过目标），越小越保守（不敢走）
+      gamma: 0.015           # 平滑/参考衰减因子
+      visualize: true       # 是否可视化采样轨迹（调试时可设 true）
+      critic_index_to_visualize: 0   # 调试时可设为某 critic 的下标看其评分分布
+      reset_period: 1.0      # 优化器重置周期（秒）
+      regenerate_noises: false
+      sgf_order: 2           # Savitzky-Golay 滤波阶数（轨迹平滑）
+
+      # ============ 运动模型 ============
+      # 注意：motion_model 的值必须用首字母大写（DiffDrive/Omni/Ackermann），否则报错
+      motion_model: "DiffDrive"     # 差速模型
+      DiffDrive:
+        plugin: "mppi::DiffDriveMotionModel"
+
+      # ============ 轨迹可视化（调试用） ============
+      TrajectoryVisualizer:
+        trajectory_step: 5   # 采样轨迹可视化间隔
+        time_step: 3
+
+      # ============ 轨迹验证（防碰撞） ============
+      TrajectoryValidator:
+        plugin: "mppi::DefaultOptimalTrajectoryValidator"
+        collision_lookahead_time: 2.0   # 碰撞预判时长（s）
+        consider_footprint: false       # 是否考虑 footprint（true更准但更慢）
+
+      # ============ 代价函数（critics）列表 ============
+      # 只有列在这里的 critic，其下面的参数块才会被加载！
+      critics: ["ConstraintCritic", "CostCritic", "GoalCritic", "GoalAngleCritic",
+                "PathAlignCritic", "PathFollowCritic", "PathAngleCritic", "PreferForwardCritic","ObstaclesCritic"]
+      # critics: ["ConstraintCritic", "GoalCritic", "GoalAngleCritic",
+      #           "PathAlignCritic", "PathFollowCritic", "PathAngleCritic", "PreferForwardCritic","ObstaclesCritic"]                
+
+      # --- 约束 critic：限制速度/加速度在边界内 ---
+      ConstraintCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 4.0
+
+      # --- 目标距离 critic：到点减速 ---
+      GoalCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0              # 目标距离代价权重，越大到点越早减速
+        threshold_to_consider: 1.4    # 到目标多近开始考虑该代价
+
+      # --- 目标朝向 critic：到点对齐角度 ---
+      GoalAngleCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 6.0              # 朝向代价权重（配合你的 AlignYawService 可调低）
+        threshold_to_consider: 0.5
+
+      # --- 优先前进 critic：防止原地打转/倒退 ---
+      PreferForwardCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 5.0              # 越大越倾向前进，避免原地扭
+        threshold_to_consider: 0.5
+
+      ObstaclesCritic:
+        enabled: true
+        cost_power: 1
+        repulsion_weight: 1.0
+        critical_weight: 20.0
+        consider_footprint: false
+        collision_cost: 10000.0
+        collision_margin_distance: 0.1
+        near_goal_distance: 0.5
+        inflation_radius: 0.45 # (only in Humble)
+        cost_scaling_factor: 10.0 # (only in Humble)
+      # --- 代价地图 critic：避障（核心） ---
+
+      CostCritic:
+        enabled: false
+        cost_power: 1
+        cost_weight: 5.81             # 代价地图权重，越大越避障
+        critical_cost: 300.0
+        consider_footprint: true
+        collision_cost: 1000000.0     # 碰撞惩罚（非常大，防止穿墙）
+        near_goal_distance: 1.0
+        trajectory_point_step: 2
+
+      # --- 路径对齐 critic：贴全局路径 ---
+      PathAlignCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 10.0             # 越大越贴路径（不抄近道）
+        max_path_occupancy_ratio: 0.05
+        trajectory_point_step: 4
+        threshold_to_consider: 0.5
+        offset_from_furthest: 20      # 对齐到前方第20个路径点（用下标）
+        use_path_orientations: false
+
+      # --- 路径跟随 critic：沿路径前进 ---
+      PathFollowCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 8.0
+        offset_from_furthest: 20
+        threshold_to_consider: 1.4
+
+      # --- 路径朝向 critic：沿路径方向走 ---
+      PathAngleCritic:
+        enabled: true
+        cost_power: 1
+        cost_weight: 2.5
+        offset_from_furthest: 10
+        threshold_to_consider: 0.5
+        max_angle_to_furthest: 1.0
+        mode: 0
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      update_frequency: 20.0
+      publish_frequency: 20.0
+      global_frame: map
+      robot_base_frame: base_footprint
+      use_sim_time: false
+      rolling_window: true
+      width: 5
+      height: 5
+      resolution: 0.05
+      footprint: "[[0.5, -0.225], [0.5, 0.225], [-0.5, 0.225], [-0.5, -0.225]]"
+      footprint_padding: 0.03
+      plugins: ["voxel_layer", "inflation_layer"]
+
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        cost_scaling_factor: 2.0
+        inflation_radius: 0.4
+      # 超声波: 3 个超声波各发布 LaserScan (/ultrasonic/scan/front|right|left),
+      # 合并进 voxel_layer 的 observation_sources, frame=各自超声波 link (TF 决定朝向)
+      # 无目标填 inf, voxel_layer raytrace 自动清除旧障碍
+      voxel_layer:
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: True
+        publish_voxel_map: True
+        origin_z: 0.0
+        z_resolution: 0.05
+        z_voxels: 16
+        max_obstacle_height: 2.0
+        mark_threshold: 0
+        observation_sources: scan ultrasonic_right ultrasonic_left
+        scan:
+          topic: /scan
+          max_obstacle_height: 1.0
+          clearing: True
+          marking: True
+          data_type: "LaserScan"
+          raytrace_max_range: 6.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 20.0
+          obstacle_min_range: 0.0
+        # 超声波: 3 个超声波各发布一个 LaserScan (frame=各自超声波 link)
+        # 无目标填 max_range (4.0), raytrace 扫到 4.0 清除旧障碍
+        # obstacle_max_range 1.0 只标记 1m 内, 4.0 超出所以无边界假障碍
+        ultrasonic_front:
+          topic: /ultrasonic/scan/front
+          max_obstacle_height: 1.0
+          clearing: True
+          marking: True
+          data_type: "LaserScan"
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 1.0
+          obstacle_min_range: 0.0
+        ultrasonic_right:
+          topic: /ultrasonic/scan/right
+          max_obstacle_height: 1.0
+          clearing: True
+          marking: True
+          data_type: "LaserScan"
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 1.0
+          obstacle_min_range: 0.0
+        ultrasonic_left:
+          topic: /ultrasonic/scan/left
+          max_obstacle_height: 1.0
+          clearing: True
+          marking: True
+          data_type: "LaserScan"
+          raytrace_max_range: 4.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 1.0
+          obstacle_min_range: 0.0
+      static_layer:
+        map_subscribe_transient_local: false
+      always_send_full_costmap: false
+
+  local_costmap_client:
+    ros__parameters:
+      use_sim_time: false
+
+  local_costmap_rclcpp_node:
+    ros__parameters:
+      use_sim_time: false
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      use_sim_time: False
+      footprint: "[[0.5, -0.225], [0.5, 0.225], [-0.5, 0.225], [-0.5, -0.225]]"
+      footprint_padding: 0.03
+      plugins: ["static_layer", "obstacle_layer", "inflation_layer"]
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: True
+        observation_sources: scan keepout_points
+        scan:
+          topic: /scan
+          max_obstacle_height: 3.0
+          clearing: True
+          marking: True
+          data_type: "LaserScan"
+          raytrace_max_range: 3.0
+          raytrace_min_range: 0.0
+          obstacle_max_range: 2.5
+          obstacle_min_range: 0.0
+        keepout_points:
+          topic: /keepout_points
+          max_obstacle_height: 5.0
+          obstacle_max_range: 1000.0
+          raytrace_max_range: 1000.0
+          clearing: True
+          marking: True
+          data_type: "PointCloud2"
+        static_layer:
+          plugin: "nav2_costmap_2d::StaticLayer"
+          map_subscribe_transient_local: True
+        inflation_layer:
+          plugin: "nav2_costmap_2d::InflationLayer"
+          cost_scaling_factor: 4.0
+          inflation_radius: 0.7
+        always_send_full_costmap: True
+
+map_server:
+  ros__parameters:
+    use_sim_time: False
+    yaml_filename: "turtlebot3_world.yaml"
+    save_map_timeout: 5.0
+
+planner_server:
+  ros__parameters:
+    use_sim_time: False
+    planner_plugins: ["GridBased"]
+    GridBased:
+      # 全局规划器：用 NavFn（经典 A*，路径更直、拐角少）
+      plugin: "nav2_navfn_planner/NavfnPlanner"
+      tolerance: 0.5
+      use_astar: true            # 使用 A* 算法，路径更优
+      use_final_approach_orientation: true   # 接近目标时对齐目标朝向
+
+smoother_server:
+  ros__parameters:
+    use_sim_time: False
+
+behavior_server:
+  ros__parameters:
+    costmap_topic: local_costmap/costmap_raw
+    footprint_topic: local_costmap/published_footprint
+    cycle_frequency: 20.0
+    behavior_plugins: ["spin", "backup", "drive_on_heading", "wait"]
+    spin:
+      plugin: "nav2_behaviors/Spin"
+    backup:
+      plugin: "nav2_behaviors/BackUp"
+      backup_dist: 0.0
+      backup_speed: 0.05
+      backup_goal_tolerance: 0.05
+    drive_on_heading:
+      plugin: "nav2_behaviors/DriveOnHeading"
+    wait:
+      plugin: "nav2_behaviors/Wait"
+    global_frame: map
+    robot_base_frame: base_footprint
+    transform_tolerance: 0.1
+    use_sim_time: False
+    simulate_ahead_time: 2.0
+    max_rotational_vel: 0.5
+    min_rotational_vel: 0.2
+    rotational_acc_lim: 2.0
+
+robot_state_publisher:
+  ros__parameters:
+    use_sim_time: False
+
+waypoint_follower:
+  ros__parameters:
+    loop_rate: 20
+    stop_on_failure: false
+    waypoint_task_executor_plugin: "wait_at_waypoint"
+    wait_at_waypoint:
+      plugin: "nav2_waypoint_follower::WaitAtWaypoint"
+      enabled: True
+      waypoint_pause_duration: 200

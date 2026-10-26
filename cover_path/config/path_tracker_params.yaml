@@ -1,0 +1,68 @@
+# Pure Pursuit 路径跟踪参数（Action Server 版）
+# 以 path_tracker.py 中 declare_parameter 的参数为准，参数名与默认值对齐。
+path_tracker:
+  ros__parameters:
+    # ---- 接口 ----
+    action_name: "/track_path"    # TrackPath action server 名
+    map_frame: "map"              # 定位坐标系（AMCL 提供 map→odom→base_footprint）
+    cmd_vel_topic: "/cmd_vel"     # 速度指令话题
+    control_rate: 20.0            # 控制循环频率 (Hz)
+
+    # ---- 跟踪参数 ----
+    lookahead_distance: 0.5       # 前视距离 (m)
+    lookahead_min: 0.25            # 最小前视距离 (m)
+    angular_smooth: 0.4           # 出弯角速度平滑系数
+    turn_speed_ratio: 0.9         # 转弯速度比例
+    max_linear_speed: 0.22        # 最大线速度 (m/s)
+    max_angular_speed: 0.6        # 最大角速度 (rad/s)
+    goal_tolerance: 0.15          # 终点到达容差 (m)
+
+    # ---- 过弯限速 (调参用) ----
+    turn_lookahead_mult: 2.0      # 前方曲率扫描距离 = lookahead × 此值
+    turn_curv_thresh: 0.5         # 前方曲率超过此值=有明显弯道
+    turn_speed_limit: 0.55        # 弯道限速比例 (相对 max_v)
+    approach_decel_mult: 1.5      # 接近终点减速范围 = lookahead × 此值
+    approach_min_ratio: 0.2       # 接近终点最低速度比例
+    v_min: 0.03                   # 保底最低线速度(m/s), 锐角弯也不停
+    k_cap: 7.0                    # 最大曲率上限, 避免锐角曲率∞→速度0
+
+    # ---- 弯道出口前视钳位 (方案A) ----
+    turn_exit_hold_ratio: 1.3     # 出弯后前视拖在出口后 la×此值, 越大出弯越晚过渡到直线
+    turn_incurve_hold_ratio: 0.3  # 弯内前视不超过出口后 la×此值
+
+    # ---- 弯道内转向增益 ----
+    turn_steer_gain: 1.8          # 弯道内转向乘此增益(>1增强转向, 贴弯更紧; 1=不启用)
+
+    # ---- 急弯原地旋转 (差速小车可原地转, 锐角/掉头弯停车转向, 避免带速甩外) ----
+    enable_spin: true            # 开关: 是否启用急弯原地旋转(默认关闭, 不影响主流程)
+    spin_curv_thresh: 3.0         # 曲率超过此值=急弯段(候选)
+    spin_min_turn_deg: 120.0      # 仅需转角>此角度(锐角/掉头弯)才原地转, 普通弯带速转
+    spin_trigger_dist: 0.35       # 弯道入口距机器人弧长<=此值才触发(避免走不到弯内就提前转)
+    spin_yaw_tol: 0.15            # 原地旋转对齐容差(rad), 车头转到弯道出口切线方向后恢复前进
+    spin_timeout: 2.0             # 原地旋转超时(秒), 超时强制恢复前进(防无限转圈)
+    spin_max_turn: 3.2            # 原地旋转累计角度上限(rad≈180°), 超限放弃旋转
+    edge_corner_radius: 0.6       # 延边拐角圆角大小(米), 用三次贝塞尔把尖角/直角圆滑过渡
+    # ---- 安全参数 ----
+    safety_distance: 0.15         # 激光安全距离 (m)
+    enable_safety_stop: true      # 是否启用雷达避障急停
+
+    # ---- 简单避障 (状态机: 急停→停2s→选方向→转过去→前进→交还跟随) ----
+    enable_avoid: true           # 开关: 是否启用简单避障(默认关闭, 不影响主流程)
+    avoid_decel_dist: 0.5         # 前方障碍物<此距离开始减速(m)
+    avoid_stop_dist: 0.2         # 前方障碍物<此距离停车(m)
+    avoid_w: 0.3                  # 绕行角速度上限(rad/s)
+    avoid_hold_time: 2.0          # 急停后先停稳多久(秒)再扫描绕行方向
+    avoid_scan_range: 1.4         # 绕行方向扫描扇区半角(rad, ±80°)
+    avoid_clear_dist: 0.4         # 某侧无障碍=该侧最小距离>此值(m)
+    avoid_turn_angle: 0.7         # 转向到选定方向的角容差(rad)
+    avoid_move_dist: 0.8          # 绕行前进距离(m), 走完才交还跟随
+    avoid_move_v: 0.08            # 绕行前进速度(m/s)
+    avoid_max_tries: 3            # 绕行次数上限, 超限退化为纯雷达急停(停车等待), 防无限套娃偏离
+
+    # ---- 两侧超声波 (可开关; 独立防撞, 不用于绕行选方向) ----
+    # 超声波独立职责: 差速机器人原地转身时尾部会向外甩, 任一侧超声波近距→
+    # 立即停车并阻止避障转身, 防止旋转时尾部撞墙。不参与绕行方向选择(方向用激光)。
+    enable_ultrasonic: true       # 开关: 是否订阅两侧超声波(实现尾部防撞必须开启)
+    ultrasonic_left_topic: '/ultrasonic/left'
+    ultrasonic_right_topic: '/ultrasonic/right'
+    avoid_ultra_stop_dist: 0.30   # 超声波防撞距离(m): 任一超声波<此值→停车并阻止转身

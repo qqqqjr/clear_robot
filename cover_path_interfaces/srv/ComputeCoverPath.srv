@@ -1,0 +1,7 @@
+# 外多边形顶点(顺时针排列)
+geometry_msgs/Point32[] polygon
+# 内孔列表，每个孔为逆时针排列的顶点列表
+CoverPathHole[] holes
+---
+# 覆盖路径
+CoverPath path

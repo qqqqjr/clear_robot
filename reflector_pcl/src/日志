@@ -1,0 +1,2 @@
+^C[INFO] [1783843288.232486150] [rclcpp]: signal_handler(SIGINT/SIGTERM)
+ztl@RK3588:~/Share/clean_robot$ ros2 run reflector_pcl reflector_pcl_detector --ros-args -p intensity_threshold_near:=140.0 -p intensity_threshold_far:=120.0 -p dist_near:=1.8 -p dist_far:=12.0 -p max_cluster_size:=150 -p max_elong:=3.0 -p min_blob_points:=2 -p cluster_tolerance:=0.08
